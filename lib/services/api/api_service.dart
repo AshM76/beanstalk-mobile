@@ -54,6 +54,7 @@ class ApiService {
   static const _kUserIdKey = 'api_user_id';
   static const _kJwtKey = 'api_jwt';
   static const _kUserNameKey = 'api_user_name';
+  static const _kRememberMeKey = 'auth_remember_me';
 
   // ── Singleton setup ──────────────────────────────────────────────────────
   static final ApiService _instance = ApiService._();
@@ -77,6 +78,15 @@ class ApiService {
   static const _publicAuthPaths = {'/api/auth/login', '/api/auth/register'};
 
   String get baseUrl => _baseUrl;
+
+  /// "Keep me signed in": whether a session persists across launches.
+  /// Governs PERSISTENCE only — the password is never stored either way.
+  /// A plain boolean, so it lives in SharedPreferences. Defaults to true.
+  static Future<bool> rememberMe() async =>
+      (await SharedPreferences.getInstance()).getBool(_kRememberMeKey) ?? true;
+
+  static Future<void> setRememberMe(bool value) async =>
+      (await SharedPreferences.getInstance()).setBool(_kRememberMeKey, value);
 
   /// Must be called once at app start (e.g. in main()) before using other
   /// methods. Loads the persisted userId + JWT and generates a device-scoped
@@ -128,6 +138,13 @@ class ApiService {
     _userName = name;
     // A fresh sign-in re-arms the 401 handler for the new session.
     _handlingUnauthorized = false;
+    if (!(p.getBool(_kRememberMeKey) ?? true)) {
+      // Session-only mode: the token stays in memory for this run, and any
+      // previously persisted session is dropped so it can't resurrect on
+      // the next cold start.
+      await store.deleteAll();
+      return;
+    }
     await store.write(AuthTokenStorage.kUserId, userId);
     if (jwt != null) {
       await store.write(AuthTokenStorage.kJwt, jwt);

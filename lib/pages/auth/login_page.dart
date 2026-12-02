@@ -16,6 +16,15 @@ class _LoginPageState extends State<LoginPage> {
   final _passCtrl = TextEditingController();
   bool _loading = false;
   bool _obscure = true;
+  bool _rememberMe = true;
+
+  @override
+  void initState() {
+    super.initState();
+    ApiService.rememberMe().then((v) {
+      if (mounted) setState(() => _rememberMe = v);
+    });
+  }
 
   @override
   void dispose() {
@@ -34,6 +43,7 @@ class _LoginPageState extends State<LoginPage> {
     if (email.isEmpty || pass.isEmpty) return;
 
     setState(() => _loading = true);
+    await ApiService.setRememberMe(_rememberMe);
     debugPrint('[Login] calling login email=$email');
     final err = await ApiService().login(email: email, password: pass);
     debugPrint('[Login] login returned err=$err');
@@ -163,7 +173,22 @@ class _LoginPageState extends State<LoginPage> {
                                 color: Color(0xFF2E7D32), width: 2)),
                       ),
                     ),
-                    const SizedBox(height: 28),
+                    const SizedBox(height: 10),
+                    // Governs whether the session survives a cold start;
+                    // the password itself is never stored.
+                    CheckboxListTile(
+                      value: _rememberMe,
+                      onChanged: _loading
+                          ? null
+                          : (v) => setState(() => _rememberMe = v ?? true),
+                      controlAffinity: ListTileControlAffinity.leading,
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      activeColor: const Color(0xFF2E7D32),
+                      title: const Text('Keep me signed in',
+                          style: TextStyle(fontSize: 14)),
+                    ),
+                    const SizedBox(height: 10),
                     // Sign In button
                     SizedBox(
                       width: double.infinity,
