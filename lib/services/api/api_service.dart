@@ -21,6 +21,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'auth_token_storage.dart';
 
 import '../../config/app_config.dart';
 
@@ -53,6 +54,7 @@ class ApiService {
   static const _kUserIdKey = 'api_user_id';
   static const _kJwtKey = 'api_jwt';
   static const _kUserNameKey = 'api_user_name';
+  static const _kRememberMeKey = 'auth_remember_me';
 
   // ── Singleton setup ──────────────────────────────────────────────────────
   static final ApiService _instance = ApiService._();
@@ -77,6 +79,15 @@ class ApiService {
 
   String get baseUrl => _baseUrl;
 
+  /// "Keep me signed in": whether a session persists across launches.
+  /// Governs PERSISTENCE only — the password is never stored either way.
+  /// A plain boolean, so it lives in SharedPreferences. Defaults to true.
+  static Future<bool> rememberMe() async =>
+      (await SharedPreferences.getInstance()).getBool(_kRememberMeKey) ?? true;
+
+  static Future<void> setRememberMe(bool value) async =>
+      (await SharedPreferences.getInstance()).setBool(_kRememberMeKey, value);
+
   /// Must be called once at app start (e.g. in main()) before using other
   /// methods. Loads the persisted userId + JWT and generates a device-scoped
   /// UUID if this is the first launch. Idempotent.
@@ -85,14 +96,18 @@ class ApiService {
     if (baseUrlOverride != null) _baseUrl = baseUrlOverride;
 
     final p = await SharedPreferences.getInstance();
-    _userId = p.getString(_kUserIdKey);
+    // Pre-secure-storage builds kept the auth keys in SharedPreferences;
+    // move them over once before the first read.
+    final store = AuthTokenStorage.instance;
+    await store.migrateLegacyAuth(p);
+    _userId = await store.read(AuthTokenStorage.kUserId);
     if (_userId == null || _userId!.isEmpty) {
       _userId = _generateDeviceId();
-      await p.setString(_kUserIdKey, _userId!);
+      await store.write(AuthTokenStorage.kUserId, _userId!);
       debugPrint('[ApiService] generated new device userId=$_userId');
     }
-    _jwt = p.getString(_kJwtKey);
-    _userName = p.getString(_kUserNameKey);
+    _jwt = await store.read(AuthTokenStorage.kJwt);
+    _userName = await store.read(AuthTokenStorage.kUserName);
     _initialized = true;
   }
 
@@ -112,7 +127,8 @@ class ApiService {
     //     Logout first.
     // We only clear when the userId actually changed; same-user re-logins
     // keep their custom display name.
-    final priorUserId = p.getString(_kUserIdKey);
+    final store = AuthTokenStorage.instance;
+    final priorUserId = await store.read(AuthTokenStorage.kUserId);
     if (priorUserId == null || priorUserId.isEmpty || priorUserId != userId) {
       await p.remove('profile_display_name');
     }
@@ -122,16 +138,23 @@ class ApiService {
     _userName = name;
     // A fresh sign-in re-arms the 401 handler for the new session.
     _handlingUnauthorized = false;
-    await p.setString(_kUserIdKey, userId);
+    if (!(p.getBool(_kRememberMeKey) ?? true)) {
+      // Session-only mode: the token stays in memory for this run, and any
+      // previously persisted session is dropped so it can't resurrect on
+      // the next cold start.
+      await store.deleteAll();
+      return;
+    }
+    await store.write(AuthTokenStorage.kUserId, userId);
     if (jwt != null) {
-      await p.setString(_kJwtKey, jwt);
+      await store.write(AuthTokenStorage.kJwt, jwt);
     } else {
-      await p.remove(_kJwtKey);
+      await store.delete(AuthTokenStorage.kJwt);
     }
     if (name != null && name.isNotEmpty) {
-      await p.setString(_kUserNameKey, name);
+      await store.write(AuthTokenStorage.kUserName, name);
     } else {
-      await p.remove(_kUserNameKey);
+      await store.delete(AuthTokenStorage.kUserName);
     }
   }
 
@@ -233,10 +256,13 @@ class ApiService {
 
   /// Sign out — clears persisted credentials.
   Future<void> logout() async {
-    final p = await SharedPreferences.getInstance();
     _jwt = null;
     _userId = null;
     _userName = null;
+    await AuthTokenStorage.instance.deleteAll();
+    // Belt-and-braces: clear any legacy plaintext copies from builds that
+    // predate secure storage.
+    final p = await SharedPreferences.getInstance();
     await p.remove(_kJwtKey);
     await p.remove(_kUserIdKey);
     await p.remove(_kUserNameKey);
@@ -327,13 +353,45 @@ class ApiService {
     return ApiResult.fail(errMsg, statusCode: resp.statusCode);
   }
 
-  /// Handle an expired/invalid session. Guarded so a burst of concurrent 401s
-  /// triggers a single sign-out + redirect; re-armed on the next setAuth().
+  /// Handle a 401 from a protected route. Guarded so a burst of concurrent
+  /// 401s triggers at most one check; re-armed on the next setAuth().
+  ///
+  /// Softened so a single transient 401 — a flaky endpoint, or a race during
+  /// the boot data-load — can't wipe a token that is actually still valid.
+  /// Before signing out we re-verify the current token against GET
+  /// /api/auth/me: only a confirmed 401 (or no token) logs the user out. A
+  /// 2xx means the session is fine, so we keep it; a network error means we
+  /// cannot tell, so we also keep it rather than punish connectivity. There
+  /// is no refresh flow, so this never silently renews a token — it only
+  /// avoids discarding a good session.
   Future<void> _handleUnauthorized() async {
     if (_handlingUnauthorized) return;
     _handlingUnauthorized = true;
+    if (!await _sessionConfirmedInvalid()) {
+      // Transient or unverifiable — keep the session and re-arm the guard.
+      _handlingUnauthorized = false;
+      return;
+    }
     await logout();
     onUnauthorized?.call();
+  }
+
+  /// Re-check the current token directly, bypassing [_parse] so this can never
+  /// re-enter the 401 handler. Returns true only when the server definitively
+  /// rejects the token with a 401; false for a 2xx, any other status, or any
+  /// network/timeout error (we never sign out on uncertainty).
+  Future<bool> _sessionConfirmedInvalid() async {
+    final jwt = _jwt;
+    if (jwt == null || jwt.isEmpty) return true;
+    try {
+      final resp = await http
+          .get(_url('/api/auth/me'), headers: _headers)
+          .timeout(const Duration(seconds: 8));
+      return resp.statusCode == 401;
+    } catch (_) {
+      // Network error / timeout — cannot confirm; keep the session.
+      return false;
+    }
   }
 
   // ── Portfolio endpoints ──────────────────────────────────────────────────
