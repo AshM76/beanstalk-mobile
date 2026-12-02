@@ -21,6 +21,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'auth_token_storage.dart';
 
 import '../../config/app_config.dart';
 
@@ -85,14 +86,18 @@ class ApiService {
     if (baseUrlOverride != null) _baseUrl = baseUrlOverride;
 
     final p = await SharedPreferences.getInstance();
-    _userId = p.getString(_kUserIdKey);
+    // Pre-secure-storage builds kept the auth keys in SharedPreferences;
+    // move them over once before the first read.
+    final store = AuthTokenStorage.instance;
+    await store.migrateLegacyAuth(p);
+    _userId = await store.read(AuthTokenStorage.kUserId);
     if (_userId == null || _userId!.isEmpty) {
       _userId = _generateDeviceId();
-      await p.setString(_kUserIdKey, _userId!);
+      await store.write(AuthTokenStorage.kUserId, _userId!);
       debugPrint('[ApiService] generated new device userId=$_userId');
     }
-    _jwt = p.getString(_kJwtKey);
-    _userName = p.getString(_kUserNameKey);
+    _jwt = await store.read(AuthTokenStorage.kJwt);
+    _userName = await store.read(AuthTokenStorage.kUserName);
     _initialized = true;
   }
 
@@ -112,7 +117,8 @@ class ApiService {
     //     Logout first.
     // We only clear when the userId actually changed; same-user re-logins
     // keep their custom display name.
-    final priorUserId = p.getString(_kUserIdKey);
+    final store = AuthTokenStorage.instance;
+    final priorUserId = await store.read(AuthTokenStorage.kUserId);
     if (priorUserId == null || priorUserId.isEmpty || priorUserId != userId) {
       await p.remove('profile_display_name');
     }
@@ -122,16 +128,16 @@ class ApiService {
     _userName = name;
     // A fresh sign-in re-arms the 401 handler for the new session.
     _handlingUnauthorized = false;
-    await p.setString(_kUserIdKey, userId);
+    await store.write(AuthTokenStorage.kUserId, userId);
     if (jwt != null) {
-      await p.setString(_kJwtKey, jwt);
+      await store.write(AuthTokenStorage.kJwt, jwt);
     } else {
-      await p.remove(_kJwtKey);
+      await store.delete(AuthTokenStorage.kJwt);
     }
     if (name != null && name.isNotEmpty) {
-      await p.setString(_kUserNameKey, name);
+      await store.write(AuthTokenStorage.kUserName, name);
     } else {
-      await p.remove(_kUserNameKey);
+      await store.delete(AuthTokenStorage.kUserName);
     }
   }
 
@@ -233,10 +239,13 @@ class ApiService {
 
   /// Sign out — clears persisted credentials.
   Future<void> logout() async {
-    final p = await SharedPreferences.getInstance();
     _jwt = null;
     _userId = null;
     _userName = null;
+    await AuthTokenStorage.instance.deleteAll();
+    // Belt-and-braces: clear any legacy plaintext copies from builds that
+    // predate secure storage.
+    final p = await SharedPreferences.getInstance();
     await p.remove(_kJwtKey);
     await p.remove(_kUserIdKey);
     await p.remove(_kUserNameKey);

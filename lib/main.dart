@@ -12,6 +12,7 @@ import 'pages/onboarding/onboarding_flow.dart';
 import 'pages/notifications/notifications_page.dart';
 import 'pages/groups/groups_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'services/api/auth_token_storage.dart';
 import 'services/portfolio/portfolio_service.dart';
 import 'models/holding.dart';
 import 'services/notification/notification_service.dart';
@@ -56,6 +57,9 @@ void main() async {
     await prefs.remove('api_jwt');
     await prefs.remove('api_user_id');
     await prefs.remove('api_user_name');
+    // Auth now lives in secure storage (Keychain/Keystore); wipe it too, or
+    // debug builds would start keeping sessions across launches.
+    await AuthTokenStorage.instance.deleteAll();
     debugPrint('[main] debug build — cleared persisted auth state');
   }
 
