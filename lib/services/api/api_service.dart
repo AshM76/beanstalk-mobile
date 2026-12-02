@@ -353,13 +353,45 @@ class ApiService {
     return ApiResult.fail(errMsg, statusCode: resp.statusCode);
   }
 
-  /// Handle an expired/invalid session. Guarded so a burst of concurrent 401s
-  /// triggers a single sign-out + redirect; re-armed on the next setAuth().
+  /// Handle a 401 from a protected route. Guarded so a burst of concurrent
+  /// 401s triggers at most one check; re-armed on the next setAuth().
+  ///
+  /// Softened so a single transient 401 — a flaky endpoint, or a race during
+  /// the boot data-load — can't wipe a token that is actually still valid.
+  /// Before signing out we re-verify the current token against GET
+  /// /api/auth/me: only a confirmed 401 (or no token) logs the user out. A
+  /// 2xx means the session is fine, so we keep it; a network error means we
+  /// cannot tell, so we also keep it rather than punish connectivity. There
+  /// is no refresh flow, so this never silently renews a token — it only
+  /// avoids discarding a good session.
   Future<void> _handleUnauthorized() async {
     if (_handlingUnauthorized) return;
     _handlingUnauthorized = true;
+    if (!await _sessionConfirmedInvalid()) {
+      // Transient or unverifiable — keep the session and re-arm the guard.
+      _handlingUnauthorized = false;
+      return;
+    }
     await logout();
     onUnauthorized?.call();
+  }
+
+  /// Re-check the current token directly, bypassing [_parse] so this can never
+  /// re-enter the 401 handler. Returns true only when the server definitively
+  /// rejects the token with a 401; false for a 2xx, any other status, or any
+  /// network/timeout error (we never sign out on uncertainty).
+  Future<bool> _sessionConfirmedInvalid() async {
+    final jwt = _jwt;
+    if (jwt == null || jwt.isEmpty) return true;
+    try {
+      final resp = await http
+          .get(_url('/api/auth/me'), headers: _headers)
+          .timeout(const Duration(seconds: 8));
+      return resp.statusCode == 401;
+    } catch (_) {
+      // Network error / timeout — cannot confirm; keep the session.
+      return false;
+    }
   }
 
   // ── Portfolio endpoints ──────────────────────────────────────────────────
