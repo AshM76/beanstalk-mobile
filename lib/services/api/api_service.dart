@@ -109,6 +109,16 @@ class ApiService {
     _jwt = await store.read(AuthTokenStorage.kJwt);
     _userName = await store.read(AuthTokenStorage.kUserName);
     _initialized = true;
+
+    // Refresh-on-launch: every cold start restarts the 30-day clock, and a
+    // token that expired within the server's grace window is renewed BEFORE
+    // the boot data loads can 401 on it. Awaited so that ordering holds, but
+    // it can never block boot beyond its short timeout: any failure (offline,
+    // server down, beyond grace, persistence off) falls through to the
+    // existing token and boot proceeds.
+    if (_jwt != null && _jwt!.isNotEmpty) {
+      await _attemptTokenRefresh();
+    }
   }
 
   /// Set the authenticated user. Call from a real login flow when it exists.
@@ -361,14 +371,23 @@ class ApiService {
   /// Before signing out we re-verify the current token against GET
   /// /api/auth/me: only a confirmed 401 (or no token) logs the user out. A
   /// 2xx means the session is fine, so we keep it; a network error means we
-  /// cannot tell, so we also keep it rather than punish connectivity. There
-  /// is no refresh flow, so this never silently renews a token — it only
-  /// avoids discarding a good session.
+  /// cannot tell, so we also keep it rather than punish connectivity. A
+  /// confirmed-dead token then gets exactly one refresh attempt (the server
+  /// honors a grace window past expiry) before the wipe-and-logout.
   Future<void> _handleUnauthorized() async {
     if (_handlingUnauthorized) return;
     _handlingUnauthorized = true;
     if (!await _sessionConfirmedInvalid()) {
       // Transient or unverifiable — keep the session and re-arm the guard.
+      _handlingUnauthorized = false;
+      return;
+    }
+    // Confirmed dead — most likely the 30-day expiry. The /auth/me re-verify
+    // above already settled transient-401 doubt, so this adds exactly one
+    // round-trip, and only on a genuinely dead session: within the server's
+    // grace window the token is renewed and the session survives; a tampered
+    // or beyond-grace token fails refresh and falls through to the wipe.
+    if (await _attemptTokenRefresh()) {
       _handlingUnauthorized = false;
       return;
     }
@@ -390,6 +409,39 @@ class ApiService {
       return resp.statusCode == 401;
     } catch (_) {
       // Network error / timeout — cannot confirm; keep the session.
+      return false;
+    }
+  }
+
+  /// Exchange the current token for a fresh 30-day one via
+  /// POST /api/auth/refresh (the server accepts tokens expired within its
+  /// grace window). Bypasses [_parse] so its own 401 can never re-enter the
+  /// 401 handler.
+  ///
+  /// Only runs when "Keep me signed in" is ON: in session-only mode nothing
+  /// may outlive the run, so silently extending the session would defeat the
+  /// toggle. Returns true when a new token was obtained and persisted; false
+  /// on ANY failure, leaving the existing token untouched — a slow or offline
+  /// network must never cost a session or stall the caller past [timeout].
+  Future<bool> _attemptTokenRefresh({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final jwt = _jwt;
+    if (jwt == null || jwt.isEmpty) return false;
+    if (!await rememberMe()) return false;
+    try {
+      final resp = await http
+          .post(_url('/api/auth/refresh'), headers: _headers)
+          .timeout(timeout);
+      if (resp.statusCode != 200) return false;
+      final decoded = jsonDecode(resp.body);
+      final newToken = decoded is Map ? decoded['token'] : null;
+      if (newToken is! String || newToken.isEmpty) return false;
+      _jwt = newToken;
+      await AuthTokenStorage.instance.write(AuthTokenStorage.kJwt, newToken);
+      return true;
+    } catch (_) {
+      // Timeout / network / parse error — keep the current token.
       return false;
     }
   }
