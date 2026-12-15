@@ -1,12 +1,32 @@
 # Push Notifications — status & next steps
 
-**State: iOS push token NOT registering on device. Root cause not yet found.**
-Everything on the backend/config side is verified correct; the iOS app fails to
-obtain/register an FCM token and (as of build 12) reports nothing back, meaning
-push init errors out on-device before it can report.
+**State: Saathi-proven fix applied (Dec 2026); awaiting TestFlight verification.**
+The symptom (getAPNSToken() null forever, no FCM token) matches the #1 culprit
+from Saathi's working push setup: iOS delivers the APNs token before Flutter has
+initialized Firebase, and the token is dropped. The fix, now implemented here:
+
+- `AppDelegate.swift` **retains** the APNs token natively and tracks a
+  plain-language `apnsStatus`; a `MethodChannel('app/push')` exposes
+  `apnsStatus` and `applyApnsToken` to Dart.
+- `push_service.dart` **re-applies** the native token inside its retry loop
+  after Firebase init, then requests the FCM token (bounded timeouts).
+- Profile → Settings shows a **Notifications status line** ("Notifications are
+  on for this phone", or the exact iOS error) with a tap-to-retry — the broken
+  link is now visible without a debugger or Developer Mode.
+
+Reference: "Push notifications for a Flutter + Firebase app: what we did in
+Saathi" (Ash, Dec 2026). Troubleshooting table there maps symptom → fix.
+
+**Console checks still open (do once, in the Firebase console):**
+- Cloud Messaging → Apple app configuration: APNs key `3ZU8P9DBAX` must be in
+  **both** the Development AND Production slots — TestFlight uses production
+  APNs; a key in the dev slot only would explain "works nowhere on TestFlight".
 
 Branch: `feat/push-notifications` (mobile) — merged to `main` on beanstalk-api.
-Current build: **1.0.0+12** (contains a temporary diagnostic).
+Current build: **1.0.0+14** (still contains the temporary debug-report
+diagnostic; the API's debug endpoints live on branch
+`temp/push-debug-endpoints` in beanstalk-api — deploy that branch during the
+test session, then redeploy main).
 
 ## What's done & verified ✅
 - **Backend** (`beanstalk-api`, on `main`, deployed to Fly):

@@ -13,6 +13,7 @@ import 'dart:io' show Platform;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 
@@ -34,6 +35,16 @@ class PushService {
   final FlutterLocalNotificationsPlugin _local =
       FlutterLocalNotificationsPlugin();
   bool _started = false;
+
+  /// Bridge to AppDelegate: reads the native APNs status line and re-applies
+  /// the natively-retained APNs token to FirebaseMessaging. iOS can hand the
+  /// app its APNs token before Flutter has initialized Firebase; the native
+  /// side keeps it, and [_registerToken] re-applies it once Firebase is ready.
+  static const MethodChannel _native = MethodChannel('app/push');
+
+  /// Human-readable state of the push pipeline, newest first. Shown in the
+  /// profile settings so a broken link is visible without a debugger.
+  String statusLine = 'Not started';
 
   // TEMP push diagnostic: a run id tags each launch's reports so they can be
   // read together via GET /api/notifications/debug-report.
@@ -107,6 +118,9 @@ class PushService {
       final settings = await FirebaseMessaging.instance.requestPermission();
       await _report('permission',
           detail: settings.authorizationStatus.toString());
+      if (settings.authorizationStatus == AuthorizationStatus.denied) {
+        statusLine = 'Notifications are off — allow them in iOS Settings';
+      }
 
       // iOS: also surface notifications while the app is in the foreground.
       await FirebaseMessaging.instance
@@ -129,25 +143,59 @@ class PushService {
     }
   }
 
+  /// Native APNs status from AppDelegate ("iOS gave the app a push address",
+  /// "iOS error: ...", ...). Falls back to a placeholder off-iOS / on error.
+  Future<String> _nativeApnsStatus() async {
+    if (kIsWeb || !Platform.isIOS) return 'n/a';
+    try {
+      return await _native.invokeMethod<String>('apnsStatus') ?? 'unknown';
+    } catch (_) {
+      return 'native channel unavailable';
+    }
+  }
+
   Future<void> _registerToken() async {
     try {
       if (!kIsWeb && Platform.isIOS) {
-        var apns = await FirebaseMessaging.instance.getAPNSToken();
-        for (var i = 0; apns == null && i < 12; i++) {
+        String? apns;
+        for (var i = 0; i < 12; i++) {
+          // Re-apply the natively-retained APNs token now that Firebase is
+          // initialized on this side — without this, a token delivered before
+          // Firebase init is dropped and getAPNSToken() stays null forever.
+          try {
+            await _native.invokeMethod<bool>('applyApnsToken');
+          } catch (_) {}
+          try {
+            apns = await FirebaseMessaging.instance
+                .getAPNSToken()
+                .timeout(const Duration(seconds: 10));
+          } catch (_) {}
+          if (apns != null) break;
           await Future.delayed(const Duration(seconds: 1));
-          apns = await FirebaseMessaging.instance.getAPNSToken();
         }
-        await _report('apns', detail: apns == null ? 'null' : 'set');
-        if (apns == null) return;
+        if (apns == null) {
+          // Surface the native truth instead of failing silently: this line is
+          // what names the broken link (entitlement, permission, iOS error).
+          statusLine = await _nativeApnsStatus();
+          await _report('apns', detail: 'null; native=$statusLine');
+          return;
+        }
+        await _report('apns', detail: 'set');
       }
-      final token = await FirebaseMessaging.instance.getToken();
+      final token = await FirebaseMessaging.instance
+          .getToken()
+          .timeout(const Duration(seconds: 10));
       await _report('fcm', detail: token == null ? 'null' : 'set');
-      if (token != null && token.isNotEmpty) {
-        await ApiService().registerPushToken(token, platform: _platform());
-        await _report('registered',
-            detail: token.substring(0, token.length < 12 ? token.length : 12));
+      if (token == null || token.isEmpty) {
+        statusLine = 'No Firebase token (APNs ok)';
+        return;
       }
+      await ApiService().registerPushToken(token, platform: _platform());
+      statusLine = 'Notifications are on for this phone';
+      await _report('registered',
+          detail: token.substring(0, token.length < 12 ? token.length : 12));
     } catch (e) {
+      statusLine = 'Error: $e';
       await _report('token-error', detail: e.toString());
     }
   }
