@@ -252,7 +252,25 @@ class ApiService {
     await _post('/api/notifications/register-token', {
       'token': token,
       if (platform != null) 'platform': platform,
+      // Stable per-install id: lets the server tell a genuinely new device
+      // (→ "new sign-in" security email) apart from FCM token rotation.
+      'device_id': await _installId(),
     });
+  }
+
+  static const _kInstallIdKey = 'device_install_id';
+
+  /// Per-install identifier, generated once and kept in SharedPreferences.
+  /// Deliberately NOT the auth userId (which changes at login) — this names
+  /// the physical install for new-device detection.
+  Future<String> _installId() async {
+    final p = await SharedPreferences.getInstance();
+    var id = p.getString(_kInstallIdKey);
+    if (id == null || id.isEmpty) {
+      id = _generateDeviceId();
+      await p.setString(_kInstallIdKey, id);
+    }
+    return id;
   }
 
   // ── HTTP core ────────────────────────────────────────────────────────────
