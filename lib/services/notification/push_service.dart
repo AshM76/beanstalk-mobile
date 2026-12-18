@@ -7,7 +7,6 @@
 // Mobile only. On web (used for `flutter run -d chrome` dev) this is a no-op —
 // there is no web Firebase config wired up, and dart:io isn't available there.
 
-import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:firebase_core/firebase_core.dart';
@@ -15,10 +14,8 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:http/http.dart' as http;
 
 import '../api/api_service.dart';
-import '../../config/app_config.dart';
 
 /// Background/terminated-state handler. Must be a top-level function.
 @pragma('vm:entry-point')
@@ -46,10 +43,6 @@ class PushService {
   /// profile settings so a broken link is visible without a debugger.
   String statusLine = 'Not started';
 
-  // TEMP push diagnostic: a run id tags each launch's reports so they can be
-  // read together via GET /api/notifications/debug-report.
-  final String _runId = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
-
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
     'beanstalk_default',
     'Beanstalk',
@@ -57,39 +50,11 @@ class PushService {
     importance: Importance.high,
   );
 
-  // TEMP: phone home a push-init stage over plain HTTP (no auth / no JWT), so we
-  // can see exactly where iOS push fails even when login or Firebase init is the
-  // cause. Readable at GET /api/notifications/debug-report. Best-effort.
-  Future<void> _report(String stage, {String? detail}) async {
-    try {
-      await http
-          .post(
-            Uri.parse('${AppConfig.apiBaseUrl}/api/notifications/debug-report'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'run': _runId,
-              'platform': kIsWeb
-                  ? 'web'
-                  : (Platform.isIOS
-                      ? 'ios'
-                      : (Platform.isAndroid ? 'android' : 'other')),
-              'stage': stage,
-              if (detail != null) 'detail': detail,
-            }),
-          )
-          .timeout(const Duration(seconds: 8));
-    } catch (_) {
-      // never throw from a diagnostic
-    }
-  }
-
   /// Initialize FCM. Call once at startup after Firebase.initializeApp() and
   /// ApiService().init(). Idempotent — call it again after login to register
   /// the token now that the user is authenticated.
   Future<void> start() async {
     if (kIsWeb) return; // no web FCM config; keeps chrome dev working
-
-    await _report('start-called', detail: _started ? 'already-started' : 'first');
 
     if (_started) {
       await _registerToken();
@@ -112,12 +77,9 @@ class PushService {
           .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>()
           ?.createNotificationChannel(_channel);
-      await _report('local-notif-ok');
 
       // Permission prompt (iOS, and Android 13+).
       final settings = await FirebaseMessaging.instance.requestPermission();
-      await _report('permission',
-          detail: settings.authorizationStatus.toString());
       if (settings.authorizationStatus == AuthorizationStatus.denied) {
         statusLine = 'Notifications are off — allow them in iOS Settings';
       }
@@ -134,12 +96,11 @@ class PushService {
       FirebaseMessaging.onMessage.listen(_showForeground);
       FirebaseMessaging.instance.onTokenRefresh.listen((t) {
         ApiService().registerPushToken(t, platform: _platform());
-        _report('token-refresh', detail: 'set');
       });
 
       await _registerToken();
     } catch (e) {
-      await _report('start-error', detail: e.toString());
+      statusLine = 'Error: $e';
     }
   }
 
@@ -177,26 +138,20 @@ class PushService {
           // Surface the native truth instead of failing silently: this line is
           // what names the broken link (entitlement, permission, iOS error).
           statusLine = await _nativeApnsStatus();
-          await _report('apns', detail: 'null; native=$statusLine');
           return;
         }
-        await _report('apns', detail: 'set');
       }
       final token = await FirebaseMessaging.instance
           .getToken()
           .timeout(const Duration(seconds: 10));
-      await _report('fcm', detail: token == null ? 'null' : 'set');
       if (token == null || token.isEmpty) {
         statusLine = 'No Firebase token (APNs ok)';
         return;
       }
       await ApiService().registerPushToken(token, platform: _platform());
       statusLine = 'Notifications are on for this phone';
-      await _report('registered',
-          detail: token.substring(0, token.length < 12 ? token.length : 12));
     } catch (e) {
       statusLine = 'Error: $e';
-      await _report('token-error', detail: e.toString());
     }
   }
 
