@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/lesson/lesson_service.dart';
 import '../../services/api/api_service.dart';
+import '../../services/notification/push_service.dart';
 import '../auth/login_page.dart';
 import '../onboarding/onboarding_flow.dart';
 
@@ -405,6 +406,25 @@ class ProfilePageState extends State<ProfilePage> {
             trailing: const Icon(Icons.edit_outlined,
                 size: 16, color: Colors.grey),
             onTap: _editDisplayName,
+          ),
+          const Divider(height: 1, indent: 52, endIndent: 16),
+          ListTile(
+            dense: true,
+            visualDensity: VisualDensity.compact,
+            leading: const Icon(Icons.notifications_none_rounded,
+                color: _kPrimary, size: 20),
+            title: const Text('Notifications', style: TextStyle(fontSize: 13)),
+            // Plain-language pipeline status ("Notifications are on for this
+            // phone", or the exact iOS error) — the diagnostic line that names
+            // the broken push link without needing a debugger.
+            subtitle: Text(PushService.instance.statusLine,
+                style: const TextStyle(fontSize: 11)),
+            trailing: const Icon(Icons.refresh_rounded,
+                size: 16, color: Colors.grey),
+            onTap: () async {
+              await PushService.instance.start();
+              if (mounted) setState(() {});
+            },
           ),
           const Divider(height: 1, indent: 52, endIndent: 16),
           ListTile(

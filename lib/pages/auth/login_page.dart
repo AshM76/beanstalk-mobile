@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show TextInput;
 import '../../services/api/api_service.dart';
+import '../../services/notification/push_service.dart';
 import '../onboarding/onboarding_flow.dart';
 import 'forgot_password_page.dart';
 import 'signup_page.dart';
@@ -56,6 +58,11 @@ class _LoginPageState extends State<LoginPage> {
         SnackBar(content: Text(err), backgroundColor: Colors.red),
       );
     } else {
+      // Tell iOS/Android the autofill session succeeded so the OS offers to
+      // save the credentials in the keychain / password manager.
+      TextInput.finishAutofillContext();
+      // Register this device for push now that we're authenticated.
+      PushService.instance.start();
       if (!mounted) return;
       final onboarded = await isOnboardingComplete();
       debugPrint('[Login] onboarded=$onboarded → ${onboarded ? "/home" : "OnboardingFlow"}');
@@ -123,13 +130,18 @@ class _LoginPageState extends State<LoginPage> {
               // ── Form ─────────────────────────────────────────────
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
-                child: Column(
+                child: AutofillGroup(
+                    child: Column(
                   children: [
                     // Email
                     TextField(
                       controller: _emailCtrl,
                       keyboardType: TextInputType.emailAddress,
                       textInputAction: TextInputAction.next,
+                      autofillHints: const [
+                        AutofillHints.username,
+                        AutofillHints.email,
+                      ],
                       // iOS autocapitalizes the first character and tries to
                       // autocomplete to domains like .app (matching the
                       // bundle id). Both produce emails that don't match the
@@ -154,6 +166,7 @@ class _LoginPageState extends State<LoginPage> {
                       controller: _passCtrl,
                       obscureText: _obscure,
                       textInputAction: TextInputAction.done,
+                      autofillHints: const [AutofillHints.password],
                       onSubmitted: (_) => _login(),
                       decoration: InputDecoration(
                         labelText: 'Password',
@@ -255,7 +268,7 @@ class _LoginPageState extends State<LoginPage> {
                       ],
                     ),
                   ],
-                ),
+                )),
               ),
             ],
           ),

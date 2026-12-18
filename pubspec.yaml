@@ -2,7 +2,7 @@ name: beanstalk
 description: Learn investing, trade virtually, compete with friends
 
 publish_to: 'none'
-version: 1.0.0+8
+version: 1.0.0+15
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -32,6 +32,11 @@ dependencies:
   # Icons & Splash
   flutter_launcher_icons: ^0.13.1
   flutter_native_splash: ^2.3.10
+
+  # Push notifications (FCM)
+  firebase_core: ^3.8.0
+  firebase_messaging: ^15.1.5
+  flutter_local_notifications: ^18.0.1
 
   # Misc
   intl: ^0.19.0
