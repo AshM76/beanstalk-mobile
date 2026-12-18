@@ -3,10 +3,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:beanstalk/main.dart';
 import 'package:beanstalk/services/api/api_service.dart';
+import 'package:beanstalk/services/api/auth_token_storage.dart';
 
 void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    AuthTokenStorage.useInMemoryForTesting();
     await ApiService().init();
   });
 
