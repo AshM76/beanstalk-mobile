@@ -59,8 +59,15 @@ class _LoginPageState extends State<LoginPage> {
       );
     } else {
       // Tell iOS/Android the autofill session succeeded so the OS offers to
-      // save the credentials in the keychain / password manager.
+      // save the credentials in the keychain / password manager. iOS only
+      // shows the save sheet reliably if the keyboard is dismissed before the
+      // autofill context is committed, and the commit needs a beat to land
+      // before this route (and its AutofillGroup) is torn down.
+      FocusManager.instance.primaryFocus?.unfocus();
+      await Future.delayed(const Duration(milliseconds: 100));
       TextInput.finishAutofillContext();
+      await Future.delayed(const Duration(milliseconds: 100));
+      if (!mounted) return;
       // Register this device for push now that we're authenticated.
       PushService.instance.start();
       if (!mounted) return;
